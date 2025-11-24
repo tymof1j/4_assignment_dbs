@@ -1,0 +1,201 @@
+---
+title: "Assignment 06: Advanced Imports and Data Manipulations"
+author:
+    - name: "Tymofii Muraviov"
+      email: [tmuraviov@kse.org.ua]
+      affiliations: ["Kyiv School of Economics"]
+format: 
+  html:
+    code-fold: true
+    code-summary: "Show code"
+    toc: true
+    toc-depth: 3
+    theme: cosmo
+    fig-width: 10
+    fig-height: 6
+date: 01/01/2025
+---
+
+## Introduction
+
+Practice with `duckDB` + `unnest` + `json`. The dataset is sources from github(data repo) [public data repository](https://github.com/vintagedon/steam-dataset-2025/tree/main). I have chosen to download `steam_2025_5k-dataset-reviews_20250901` file and to import it as a relative file in this assignment.
+
+**My main questions are:**
+
+1.  Working with semi-structured data types + `duckDB`
+2.  Generating 5 insights about our data.
+3.  Creating an example vizualiation from it.
+
+## Data sources and setup
+
+
+-   `duckDB` should be the fastest on paper but isn't in reality. It's strongest side are Joins and it is the best if you want to use SQL-like syntax.
+
+```{r setup}
+#| label: setup
+#| message: false
+#| warning: false
+#| code-fold: false
+
+library(duckdb)
+library(tidyverse)
+library(ggplot2)
+```
+
+## Data import
+
+```{r}
+#| label: import
+
+con <- dbConnect(duckdb())
+
+# без цього еррори вискакують
+dbExecute(con, "INSTALL json; LOAD json;")
+
+dbExecute(con, "
+  CREATE OR REPLACE TABLE raw_reviews AS 
+  SELECT * FROM read_json_auto(
+    'steam_2025_5k-dataset-reviews_20250901.json', 
+    maximum_object_size = 67108864
+  )
+")
+
+
+dbExecute(con, "
+  CREATE OR REPLACE VIEW v_reviews_flat AS 
+  WITH games_list AS (
+      SELECT UNNEST(reviews) AS g 
+      FROM raw_reviews
+  )
+  SELECT 
+      g.appid,
+      g.review_data.query_summary.total_reviews AS app_total_reviews,
+      g.review_data.query_summary.total_positive AS app_total_positive,
+      g.review_data.query_summary.review_score_desc AS review_score_desc,
+      
+      UNNEST(g.review_data.reviews) AS r
+  FROM games_list
+")
+```
+
+Preview:
+
+```{r}
+preview <- dbGetQuery(con, "
+  SELECT 
+    appid, 
+    r.language, 
+    r.voted_up, 
+    r.review 
+  FROM v_reviews_flat 
+  LIMIT 5
+")
+
+print(preview)
+
+```
+
+## Data insights:
+
+### Insight 1. Leaderboard of the most discussed and popular games
+```{r}
+insight_1 <- dbGetQuery(con, "
+  SELECT 
+    appid,
+    MAX(review_score_desc) as score_desc, 
+    COUNT(*) as reviews_collected
+  FROM v_reviews_flat
+  GROUP BY appid
+  ORDER BY reviews_collected DESC
+  LIMIT 5
+")
+print(insight_1)
+```
+
+### Insight 2: language distribution
+```{r}
+insight_2 <- dbGetQuery(con, "
+  SELECT 
+    r.language,
+    COUNT(*) as frequency
+  FROM v_reviews_flat
+  GROUP BY r.language
+  ORDER BY frequency DESC
+  LIMIT 5
+")
+print(insight_2)
+```
+
+### Insight 3: playtime vs sentiment
+```{r}
+insight_3 <- dbGetQuery(con, "
+  SELECT 
+    r.voted_up,
+    AVG(r.author.playtime_forever) / 60 AS avg_hours_played,
+    COUNT(*) as sample_size
+  FROM v_reviews_flat
+  GROUP BY r.voted_up
+")
+print(insight_3)
+```
+
+### Insight 4: most dedicated fans
+```{r}
+insight_4 <- dbGetQuery(con, "
+  SELECT 
+    r.author.steamid,
+    MAX(r.author.num_games_owned) as games_owned,
+    COUNT(*) as reviews_in_dataset
+  FROM v_reviews_flat
+  GROUP BY r.author.steamid
+  ORDER BY games_owned DESC
+  LIMIT 5
+")
+print(insight_4)
+```
+
+### Insight 5: avg lenght of review
+```{r}
+insight_5 <- dbGetQuery(con, "
+  SELECT 
+    r.voted_up,
+    AVG(LENGTH(r.review)) as avg_char_length
+  FROM v_reviews_flat
+  GROUP BY r.voted_up
+")
+print(insight_5)
+```
+
+
+
+## Visualization and Insights
+
+Right now I'm ready to present to you the visualizations as our data is ready for it.
+
+```{r}
+df_viz <- dbGetQuery(con, "
+  SELECT 
+    r.language,
+    COUNT(*) as count
+  FROM v_reviews_flat
+  GROUP BY r.language
+  ORDER BY count DESC
+  LIMIT 10
+")
+
+ggplot(df_viz, aes(x = reorder(language, count), y = count)) +
+  geom_col(fill = "#66c0f4", width = 0.7) +
+  coord_flip() +
+  labs(
+    title = "Top 10 Languages in Steam Reviews",
+    subtitle = "Review count by user interface language",
+    x = NULL,
+    y = "Number of Reviews"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    panel.grid.major.y = element_blank(),
+    plot.title = element_text(face = "bold", color = "#1b2838"),
+    axis.text = element_text(color = "#2a475e")
+  )
+```
